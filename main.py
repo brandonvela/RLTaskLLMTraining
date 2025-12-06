@@ -7,6 +7,10 @@ from typing import Any, Callable, TypedDict
 from anthropic import AsyncAnthropic
 from anthropic.types import MessageParam, ToolUnionParam
 
+import csv
+import math
+import os
+from clean_runs_task import TASK_PROMPT, grade_clean_runs, reset_clean_runs_output
 
 class PythonExpressionToolResult(TypedDict):
     result: Any
@@ -16,7 +20,6 @@ class PythonExpressionToolResult(TypedDict):
 class SubmitAnswerToolResult(TypedDict):
     answer: Any
     submitted: bool
-
 
 def python_expression_tool(expression: str) -> PythonExpressionToolResult:
     """
@@ -40,6 +43,7 @@ def submit_answer_tool(answer: Any) -> SubmitAnswerToolResult:
     Tool for submitting the final answer.
     """
     return {"answer": answer, "submitted": True}
+
 
 
 async def run_agent_loop(
@@ -99,9 +103,13 @@ async def run_agent_loop(
 
                     # Call the appropriate tool handler
                     if tool_name == "python_expression":
-                        assert (
-                            isinstance(tool_input, dict) and "expression" in tool_input
-                        )
+                        #if the model passes something weird, treat it as a tool error
+                        if isinstance(tool_input, dict):
+                            expression = str(tool_input.get("expression", ""))
+                            if "expression" not in tool_input and verbose:
+                                print("Warning: python_expression called without 'expression' key:", tool_input)
+                        else:
+                            expression = str(tool_input)
                         if verbose:
                             print("\nInput:")
                             print("```")
@@ -176,17 +184,17 @@ async def run_single_test(
         verbose=verbose,
     )
 
-    success = result == expected_answer
+    success = grade_clean_runs()
 
     if success:
-        print(f"✓ Run {run_id}: SUCCESS - Got {result}")
+        print(f"✓ Run {run_id}: SUCCESS - clean_runs.csv is correct")
     else:
-        print(f"✗ Run {run_id}: FAILURE - Got {result}, expected {expected_answer}")
+        print(f"✗ Run {run_id}: FAILURE - clean_runs.csv is incorrect")
 
     return run_id, success, result
 
-
 async def main(concurrent: bool = True):
+    reset_clean_runs_output()
     tools: list[ToolUnionParam] = [
         {
             "name": "python_expression",
@@ -220,8 +228,8 @@ async def main(concurrent: bool = True):
 
     # Run the test 10 times and track success rate
     num_runs = 10
-    expected_answer = 8769
-    prompt = "Calculate (2^10 + 3^5) * 7 - 100. Use the python_expression tool and then submit the answer."
+    expected_answer = None
+    prompt = TASK_PROMPT
 
     execution_mode = "concurrently" if concurrent else "sequentially"
     print(f"Running {num_runs} test iterations {execution_mode}...")
@@ -256,7 +264,7 @@ async def main(concurrent: bool = True):
             results.append(result)
 
     # Count successes
-    successes = sum(1 for _, success, _ in results)
+    successes = sum(1 for _, success, _ in results if success)
 
     # Calculate and display pass rate
     pass_rate = (successes / num_runs) * 100
@@ -270,4 +278,4 @@ async def main(concurrent: bool = True):
 
 if __name__ == "__main__":
     # Set to True for concurrent execution, False for sequential execution
-    asyncio.run(main(concurrent=True))
+    asyncio.run(main(concurrent=False))
